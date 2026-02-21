@@ -1,0 +1,40 @@
+CREATE TABLE IF NOT EXISTS users (
+  user_id        TEXT PRIMARY KEY,
+  auth_token     TEXT,
+  display_name   TEXT,
+  timezone       TEXT NOT NULL DEFAULT 'Asia/Seoul',
+  alert_hour_local INTEGER NOT NULL DEFAULT 9,
+  checkin_window_hours INTEGER NOT NULL DEFAULT 48,
+  emergency_emails TEXT NOT NULL DEFAULT '[]',
+  emergency_phones TEXT NOT NULL DEFAULT '[]',
+  alert_message  TEXT,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL,
+  last_check_in_at TEXT,
+  pending_alert  TEXT,
+  expo_push_token TEXT,
+  push_reminders_sent TEXT NOT NULL DEFAULT '[]'
+);
+
+-- Migration for existing databases:
+-- ALTER TABLE users ADD COLUMN auth_token TEXT;
+-- ALTER TABLE users ADD COLUMN expo_push_token TEXT;
+-- ALTER TABLE users ADD COLUMN push_reminders_sent TEXT NOT NULL DEFAULT '[]';
+
+CREATE TABLE IF NOT EXISTS alert_history (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  alert_id         TEXT NOT NULL,
+  user_id          TEXT NOT NULL,
+  trigger_at       TEXT NOT NULL,
+  send_at          TEXT NOT NULL,
+  processed_at     TEXT NOT NULL,
+  status           TEXT NOT NULL,
+  reason           TEXT,
+  recipients       TEXT NOT NULL DEFAULT '[]',
+  provider         TEXT NOT NULL,
+  provider_message_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_history_user_id      ON alert_history(user_id);
+CREATE INDEX IF NOT EXISTS idx_alert_history_processed_at ON alert_history(processed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_alert_history_status       ON alert_history(status);

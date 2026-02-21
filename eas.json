@@ -1,0 +1,14 @@
+{
+  "cli": {
+    "version": ">= 16.13.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "production": {
+      "autoIncrement": true
+    }
+  },
+  "submit": {
+    "production": {}
+  }
+}

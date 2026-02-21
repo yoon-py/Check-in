@@ -1,0 +1,18 @@
+name = "checkin-api"
+main = "workers/workers.js"
+compatibility_date = "2026-02-21"
+workers_dev = true
+
+[vars]
+ALLOWED_ORIGIN = "http://localhost:8081,https://your-app-domain.com"
+ENABLE_DEBUG_ENDPOINTS = "false"
+# Must be an address from a verified domain in Resend.
+RESEND_FROM = "Checkin Alert <alerts@check-alive.cloud>"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "checkin-db"
+database_id = "e6776683-ad0e-408b-8e04-b4f707cc14fa"
+
+[triggers]
+crons = ["* * * * *"]
