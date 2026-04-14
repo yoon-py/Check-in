@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Checkin Alert",
+    "name": "괜찮아?",
     "slug": "checkin-alert",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -12,8 +12,12 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.yoonpub0.checkin",
       "buildNumber": "1",
+      "usesAppleSignIn": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
+      },
+      "privacyManifests": {
+        "NSPrivacyAccessedAPITypes": []
       }
     },
     "android": {
@@ -38,7 +42,7 @@
         "expo-notifications",
         {
           "icon": "./assets/images/icon.png",
-          "color": "#56cc7d"
+          "color": "#4ecb71"
         }
       ],
       [
@@ -53,7 +57,8 @@
           }
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-apple-authentication"
     ],
     "experiments": {
       "typedRoutes": true,

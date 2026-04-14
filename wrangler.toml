@@ -4,8 +4,10 @@ compatibility_date = "2026-02-21"
 workers_dev = true
 
 [vars]
-ALLOWED_ORIGIN = "http://localhost:8081,https://your-app-domain.com"
+ALLOWED_ORIGIN = "https://checkin-api.yoonpub0.workers.dev"
 ENABLE_DEBUG_ENDPOINTS = "false"
+# Comma-separated Google OAuth client IDs (web, iOS, Android) for token audience validation
+GOOGLE_CLIENT_IDS = "271597862918-dmsesn76l1tjqgm37o1b52lmm8bvfsgh.apps.googleusercontent.com"
 # Must be an address from a verified domain in Resend.
 RESEND_FROM = "Checkin Alert <alerts@check-alive.cloud>"
 

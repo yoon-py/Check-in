@@ -16,6 +16,7 @@ export type AlertHistoryItem = {
 
 export type UserState = {
   userId: string;
+  email: string | null;
   displayName: string | null;
   timezone: string;
   alertHourLocal: number;
@@ -40,21 +41,6 @@ export type UserState = {
   alertHistory: AlertHistoryItem[];
 };
 
-export type ProcessAlertsResult = {
-  ok: true;
-  now: string;
-  processedCount: number;
-  processedUsers: Array<{
-    userId: string;
-    status: 'sent' | 'skipped' | 'failed';
-    recipientsCount: number;
-    alertId: string;
-    reason: string | null;
-  }>;
-};
-
-export type SentAlertItem = AlertHistoryItem & { userId: string };
-
 type BootstrapPayload = {
   userId?: string;
   displayName?: string;
@@ -73,7 +59,7 @@ type SettingsPayload = {
 
 function assertApiBaseUrl() {
   if (!API_BASE_URL) {
-    throw new Error('Missing EXPO_PUBLIC_API_URL');
+    throw new Error('서버에 연결할 수 없습니다.');
   }
 }
 
@@ -101,7 +87,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     });
   } catch (error) {
     if (error instanceof Error && error.message.toLowerCase().includes('network request failed')) {
-      throw new Error(`Network request failed. Check Worker server and URL: ${endpoint}`);
+      throw new Error('네트워크 연결을 확인해주세요.');
     }
     throw error;
   }
@@ -209,44 +195,6 @@ export async function sendCheckIn(userId: string) {
   );
 }
 
-export async function setLastCheckinHoursAgo(userId: string, hoursAgo: number) {
-  const adminToken = process.env.EXPO_PUBLIC_ADMIN_API_TOKEN?.trim();
-  if (!adminToken) {
-    throw new Error('Missing EXPO_PUBLIC_ADMIN_API_TOKEN');
-  }
-  return request<{ ok: true; user: UserState }>(
-    `/v1/users/${encodeURIComponent(userId)}/debug/set-last-checkin`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ hoursAgo }),
-    }
-  );
-}
-
-export async function processAlerts() {
-  const adminToken = process.env.EXPO_PUBLIC_ADMIN_API_TOKEN?.trim();
-  if (!adminToken) {
-    throw new Error('Missing EXPO_PUBLIC_ADMIN_API_TOKEN');
-  }
-  return request<ProcessAlertsResult>('/v1/alerts/process', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${adminToken}` },
-    body: JSON.stringify({}),
-  });
-}
-
-export async function getSentAlerts(limit = 10) {
-  const adminToken = process.env.EXPO_PUBLIC_ADMIN_API_TOKEN?.trim();
-  if (!adminToken) {
-    throw new Error('Missing EXPO_PUBLIC_ADMIN_API_TOKEN');
-  }
-  return request<{ ok: true; items: SentAlertItem[] }>(`/v1/alerts/sent?limit=${limit}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${adminToken}` },
-  });
-}
-
 export async function savePushToken(userId: string, token: string) {
   return request<{ ok: true }>(`/v1/users/${encodeURIComponent(userId)}/push-token`, {
     method: 'PUT',
@@ -258,4 +206,28 @@ export async function deleteUser(userId: string) {
   return request<{ ok: true }>(`/v1/users/${encodeURIComponent(userId)}`, {
     method: 'DELETE',
   });
+}
+
+export async function authWithApple(identityToken: string, fullName?: string) {
+  return request<{ ok: true; user: UserState; sessionToken: string }>('/v1/auth/apple', {
+    method: 'POST',
+    body: JSON.stringify({ identityToken, fullName }),
+  });
+}
+
+export async function authWithGoogle(idToken: string) {
+  return request<{ ok: true; user: UserState; sessionToken: string }>('/v1/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ idToken }),
+  });
+}
+
+export async function authWithPhone(phone: string, code?: string) {
+  return request<{ ok: true; user?: UserState; sessionToken?: string; message?: string }>(
+    '/v1/auth/phone',
+    {
+      method: 'POST',
+      body: JSON.stringify({ phone, code }),
+    }
+  );
 }

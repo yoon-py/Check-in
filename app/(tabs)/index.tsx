@@ -1,21 +1,24 @@
 import { ThemedText } from '@/components/themed-text';
+import { Image } from 'expo-image';
+import Constants from 'expo-constants';
 import {
   addEmergencyEmail,
   addEmergencyPhone,
-  bootstrapUser,
   deleteUser,
   getConfiguredApiUrl,
+  getUser,
   removeEmergencyEmail,
   removeEmergencyPhone,
-  setSessionToken,
+  savePushToken,
   sendCheckIn,
   updateSettings,
   type UserState,
 } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { getStoredItem, setStoredItem, deleteStoredItem } from '@/lib/storage';
 import * as Clipboard from 'expo-clipboard';
-import * as Crypto from 'expo-crypto';
+import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
-import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -41,37 +44,9 @@ Notifications.setNotificationHandler({
 });
 
 const NOTIFICATION_IDS_KEY = 'checkin_notification_ids';
-
-function getWebStorage() {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
-async function getStoredItem(key: string): Promise<string | null> {
-  if (Platform.OS === 'web') {
-    return getWebStorage()?.getItem(key) ?? null;
-  }
-  return SecureStore.getItemAsync(key);
-}
-
-async function setStoredItem(key: string, value: string): Promise<void> {
-  if (Platform.OS === 'web') {
-    getWebStorage()?.setItem(key, value);
-    return;
-  }
-  await SecureStore.setItemAsync(key, value);
-}
-
-async function deleteStoredItem(key: string): Promise<void> {
-  if (Platform.OS === 'web') {
-    getWebStorage()?.removeItem(key);
-    return;
-  }
-  await SecureStore.deleteItemAsync(key);
-}
+const ONBOARDING_STORAGE_PREFIX = 'onboarding_seen';
+const EMERGENCY_PUSH_TITLE = '긴급 메시지를 보냈어요';
+const EMERGENCY_PUSH_BODY = '보호자에게 긴급 메시지를 전달했습니다.';
 
 const REMINDER_STAGES = [
   {
@@ -116,6 +91,24 @@ async function requestNotificationPermission(): Promise<boolean> {
   return status === 'granted';
 }
 
+async function registerExpoPushToken(userId: string) {
+  if (Platform.OS === 'web') return;
+
+  const hasPermission = await requestNotificationPermission();
+  if (!hasPermission) return;
+
+  const projectId =
+    Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId ?? undefined;
+
+  const tokenResponse = projectId
+    ? await Notifications.getExpoPushTokenAsync({ projectId })
+    : await Notifications.getExpoPushTokenAsync();
+
+  const token = tokenResponse.data?.trim();
+  if (!token) return;
+  await savePushToken(userId, token);
+}
+
 async function cancelCheckinReminders() {
   try {
     const stored = await getStoredItem(NOTIFICATION_IDS_KEY);
@@ -158,18 +151,6 @@ async function scheduleCheckinReminders(lastCheckInAt: string, windowHours: numb
   }
 }
 
-const USER_ID_KEY = 'checkin_user_id';
-const SESSION_TOKEN_KEY = 'checkin_session_token';
-
-async function getOrCreateUserId(): Promise<string> {
-  let id = await getStoredItem(USER_ID_KEY);
-  if (!id) {
-    id = `user-${Crypto.randomUUID()}`;
-    await setStoredItem(USER_ID_KEY, id);
-  }
-  return id;
-}
-
 const FIXED_TIMEZONE = 'Asia/Seoul';
 const DEFAULT_ALERT_HOUR = 9;
 const WINDOW_OPTIONS = [24, 48, 72] as const;
@@ -180,12 +161,11 @@ function formatWindowOption(h: number) {
 }
 const ALERT_MESSAGE_MAX_CHARACTERS = 70;
 const DEFAULT_ALERT_MESSAGE =
-  '[긴급] 체크인이 누락되었습니다. 빠르게 연락하거나 직접 방문해 안부를 확인해주세요. 응답이 없으면 즉시 도움을 요청해주세요.';
+  '[알림] 체크인이 확인되지 않았습니다. 홍길동님께 연락하거나 직접 방문해 안부를 확인해주세요.';
 const ALERT_SMS_FROM =
-  process.env.EXPO_PUBLIC_ALERT_SMS_FROM?.trim() || '+1 (267) 440-7862';
+  process.env.EXPO_PUBLIC_ALERT_SMS_FROM?.trim() || '';
 const ALERT_EMAIL_FROM_RAW =
-  process.env.EXPO_PUBLIC_ALERT_EMAIL_FROM?.trim() ||
-  '설정 필요 (EXPO_PUBLIC_ALERT_EMAIL_FROM)';
+  process.env.EXPO_PUBLIC_ALERT_EMAIL_FROM?.trim() || '';
 
 function countCodePoints(value: string) {
   let count = 0;
@@ -227,9 +207,49 @@ const ALERT_EMAIL_FROM = getEmailAddressForDisplay(ALERT_EMAIL_FROM_RAW);
 const GMAIL_CONTACTS_URL = 'https://contacts.google.com';
 type SenderInfoKind = 'email' | 'phone' | 'overview';
 type SenderInfoEmailTarget = 'gmail' | 'generic';
+type OnboardingStep = 'hero' | 'hamburger' | 'message' | 'contacts' | 'window';
+type DrawerOnboardingStep = Extract<OnboardingStep, 'message' | 'contacts' | 'window'>;
+
+const ONBOARDING_COPY: Record<
+  OnboardingStep,
+  { title: string; body: string; actionLabel?: string }
+> = {
+  hero: {
+    title: '체크인 버튼',
+    body: '가운데 버튼을 누르면 체크인됩니다. 정해둔 시간 안에 활동이 없으면 비상연락처로 알림이 갑니다.',
+    actionLabel: '다음',
+  },
+  hamburger: {
+    title: '메뉴 열기',
+    body: '왼쪽 위 메뉴에서 알림 메시지, 비상연락처, 알림 시간을 설정할 수 있어요. 메뉴를 눌러보세요.',
+  },
+  message: {
+    title: '알림 메시지',
+    body: '알림 메시지는 보호자에게 실제로 전송되는 문구입니다.',
+    actionLabel: '다음',
+  },
+  contacts: {
+    title: '긴급 연락처',
+    body: '긴급 연락처에 보호자 이메일이나 전화번호를 등록하세요.',
+    actionLabel: '다음',
+  },
+  window: {
+    title: '알림 시간',
+    body: '알림 시간에서 24시간, 48시간, 72시간 기준을 선택할 수 있습니다.',
+    actionLabel: '시작하기',
+  },
+};
+
+function getOnboardingStorageKey(userId: string, createdAt?: string | null) {
+  const createdAtKey = typeof createdAt === 'string' && createdAt.trim()
+    ? createdAt.trim().replace(/[^a-zA-Z0-9._-]/g, '_')
+    : 'unknown';
+  return `${ONBOARDING_STORAGE_PREFIX}_${userId}_${createdAtKey}_main_v1`;
+}
 
 export default function HomeScreen() {
   const apiUrl = getConfiguredApiUrl();
+  const { userId: authUserId, signOut } = useAuth();
   const insets = useSafeAreaInsets();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
@@ -239,14 +259,20 @@ export default function HomeScreen() {
   const heroTopGap = Math.max(screenHeight * 0.12, 92);
   const noticeBottomGap = Math.max(screenHeight * 0.09, 62);
 
-  const userIdRef = useRef<string | null>(null);
-
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [emailInput, setEmailInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
   const [contactTab, setContactTab] = useState<'email' | 'phone'>('email');
   const [messageInput, setMessageInput] = useState(DEFAULT_ALERT_MESSAGE);
   const [messageSaved, setMessageSaved] = useState(false);
+  const isEditingMessageRef = useRef(false);
+  const drawerScrollRef = useRef<ScrollView | null>(null);
+  const drawerSectionOffsetsRef = useRef<Record<DrawerOnboardingStep, number>>({
+    message: 0,
+    contacts: 0,
+    window: 0,
+  });
+  const onboardingCheckedKeyRef = useRef<string | null>(null);
 
   const [user, setUser] = useState<UserState | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
@@ -256,8 +282,15 @@ export default function HomeScreen() {
   const [senderInfoEmailTarget, setSenderInfoEmailTarget] =
     useState<SenderInfoEmailTarget>('generic');
   const [senderInfoNotice, setSenderInfoNotice] = useState<string | null>(null);
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(null);
 
   const controlsDisabled = Boolean(busyLabel) || !user;
+  const onboardingStorageKey =
+    authUserId && user ? getOnboardingStorageKey(authUserId, user.createdAt) : null;
+  const isOnboardingActive = onboardingStep !== null;
+  const isDrawerOnboardingStep =
+    onboardingStep === 'message' || onboardingStep === 'contacts' || onboardingStep === 'window';
+  const onboardingCopy = onboardingStep ? ONBOARDING_COPY[onboardingStep] : null;
 
   const senderInfoContent = useMemo(() => {
     if (senderInfoKind === 'overview') {
@@ -329,46 +362,20 @@ export default function HomeScreen() {
     return message.includes('unauthorized') || message.includes('401');
   };
 
-  const bootstrapWithSessionRecovery = useCallback(async () => {
-    let userId = await getOrCreateUserId();
-    userIdRef.current = userId;
-
-    const storedToken = await getStoredItem(SESSION_TOKEN_KEY);
-    setSessionToken(storedToken);
-
-    const doBootstrap = async (id: string) => {
-      const result = await bootstrapUser({
-        userId: id,
-        timezone: FIXED_TIMEZONE,
-        alertHourLocal: DEFAULT_ALERT_HOUR,
-      });
-      await setStoredItem(SESSION_TOKEN_KEY, result.sessionToken);
-      setSessionToken(result.sessionToken);
-      userIdRef.current = id;
-      setUser(result.user);
-      if (result.user.lastCheckInAt) {
-        scheduleCheckinReminders(result.user.lastCheckInAt, result.user.checkinWindowHours).catch(
-          () => {}
-        );
-      }
-    };
-
+  const loadUser = useCallback(async () => {
+    if (!authUserId) return;
     try {
-      await doBootstrap(userId);
+      const result = await getUser(authUserId);
+      setUser(result.user);
     } catch (error) {
-      if (!isUnauthorizedError(error)) throw error;
-
-      // Saved token/user mapping is stale. Regenerate identity and session.
-      const newId = `user-${Crypto.randomUUID()}`;
-      await setStoredItem(USER_ID_KEY, newId);
-      await deleteStoredItem(SESSION_TOKEN_KEY);
-      setSessionToken(null);
-      await doBootstrap(newId);
+      if (isUnauthorizedError(error)) {
+        await signOut();
+      }
     }
-  }, []);
+  }, [authUserId, signOut]);
 
   useEffect(() => {
-    if (user != null) {
+    if (user != null && !isEditingMessageRef.current) {
       setMessageInput(
         truncateCodePoints(
           user.alertMessage ?? DEFAULT_ALERT_MESSAGE,
@@ -376,11 +383,81 @@ export default function HomeScreen() {
         )
       );
     }
-  }, [user?.alertMessage]);
+  }, [user]);
 
   useEffect(() => {
-    bootstrapWithSessionRecovery().catch(() => {});
-  }, [bootstrapWithSessionRecovery]);
+    loadUser();
+  }, [loadUser]);
+
+  useEffect(() => {
+    if (!authUserId) {
+      onboardingCheckedKeyRef.current = null;
+      setOnboardingStep(null);
+    }
+  }, [authUserId]);
+
+  useEffect(() => {
+    if (!onboardingStorageKey) return;
+    if (onboardingCheckedKeyRef.current === onboardingStorageKey) return;
+
+    onboardingCheckedKeyRef.current = onboardingStorageKey;
+    let cancelled = false;
+
+    (async () => {
+      const seen = await getStoredItem(onboardingStorageKey);
+      if (!cancelled && seen !== 'true') {
+        setDrawerOpen(false);
+        setOnboardingStep('hero');
+      }
+    })().catch((e) => console.error('[Onboarding] error:', e));
+
+    return () => {
+      cancelled = true;
+    };
+  }, [onboardingStorageKey]);
+
+  useEffect(() => {
+    if (!authUserId) return;
+    registerExpoPushToken(authUserId).catch(() => {});
+  }, [authUserId]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+
+    const receivedSub = Notifications.addNotificationReceivedListener(notification => {
+      if (
+        notification.request.content.title === EMERGENCY_PUSH_TITLE ||
+        notification.request.content.body === EMERGENCY_PUSH_BODY
+      ) {
+        loadUser().catch(() => {});
+      }
+    });
+    const responseSub = Notifications.addNotificationResponseReceivedListener(() => {
+      loadUser().catch(() => {});
+    });
+
+    return () => {
+      receivedSub.remove();
+      responseSub.remove();
+    };
+  }, [loadUser]);
+
+  useEffect(() => {
+    if (!authUserId) return;
+    const timer = setInterval(() => {
+      loadUser().catch(() => {});
+    }, 60000);
+
+    return () => clearInterval(timer);
+  }, [authUserId, loadUser]);
+
+  useEffect(() => {
+    if (user?.lastCheckInAt) {
+      scheduleCheckinReminders(user.lastCheckInAt, user.checkinWindowHours).catch(() => {});
+      return;
+    }
+    cancelCheckinReminders().catch(() => {});
+  }, [user?.lastCheckInAt, user?.checkinWindowHours]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -389,6 +466,20 @@ export default function HomeScreen() {
 
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!drawerOpen || !isDrawerOnboardingStep || !onboardingStep) return;
+
+    const timer = setTimeout(() => {
+      const y = drawerSectionOffsetsRef.current[onboardingStep];
+      drawerScrollRef.current?.scrollTo({
+        y: Math.max(0, y - 16),
+        animated: true,
+      });
+    }, 120);
+
+    return () => clearTimeout(timer);
+  }, [drawerOpen, isDrawerOnboardingStep, onboardingStep]);
 
   const elapsedMs = useMemo(() => {
     if (!user?.lastCheckInAt) return null;
@@ -417,9 +508,81 @@ export default function HomeScreen() {
     return 'happy';
   }, [remainingMs, windowMs]);
 
+  const latestSentAlert = useMemo(() => {
+    const latest = user?.alertHistory.find(item => item.status === 'sent') ?? null;
+    if (!latest) return null;
+
+    const processedAtMs = Date.parse(latest.processedAt);
+    if (!Number.isFinite(processedAtMs)) return null;
+
+    const lastCheckInMs = user?.lastCheckInAt ? Date.parse(user.lastCheckInAt) : null;
+    if (lastCheckInMs !== null && Number.isFinite(lastCheckInMs) && processedAtMs < lastCheckInMs) {
+      return null;
+    }
+
+    return latest;
+  }, [user?.alertHistory, user?.lastCheckInAt]);
+
+  const noticeAccentStyles = useMemo(() => {
+    if (latestSentAlert || buttonMood === 'angry') {
+      return {
+        circle: styles.noticePrefixCircleRed,
+        text: styles.noticePrefixTextRed,
+      };
+    }
+    if (buttonMood === 'neutral') {
+      return {
+        circle: styles.noticePrefixCircleYellow,
+        text: styles.noticePrefixTextYellow,
+      };
+    }
+    return {
+      circle: styles.noticePrefixCircleGreen,
+      text: styles.noticePrefixTextGreen,
+    };
+  }, [buttonMood, latestSentAlert]);
+
+  const noticeBodyText = latestSentAlert
+    ? `${formatEmergencySentAt(latestSentAlert.processedAt)}에 긴급 메시지를 비상연락처로 발송했습니다.`
+    : `${noticeRemainingText} 내 활동이 없으면, 즉시 보호자에게 알림을 발송합니다.`;
+  const heroOnboardingActive = onboardingStep === 'hero';
+  const hamburgerOnboardingActive = onboardingStep === 'hamburger';
+  const messageOnboardingActive = onboardingStep === 'message';
+  const contactsOnboardingActive = onboardingStep === 'contacts';
+  const windowOnboardingActive = onboardingStep === 'window';
+  const onboardingCardStyle = useMemo(() => {
+    if (!onboardingStep) return null;
+    if (onboardingStep === 'hamburger') {
+      return [
+        styles.onboardingCard,
+        styles.onboardingCardTop,
+        { top: topPadding + 60, left: 16, right: 16 },
+      ] as const;
+    }
+    if (isDrawerOnboardingStep) {
+      return [
+        styles.onboardingCard,
+        styles.onboardingCardDrawer,
+        {
+          left: 16,
+          right: 16,
+          bottom: Math.max(insets.bottom + 22, 28),
+        },
+      ] as const;
+    }
+    return [
+      styles.onboardingCard,
+      styles.onboardingCardBottom,
+      {
+        bottom: Math.max(insets.bottom + 22, 28),
+        width: Math.min(screenWidth - 40, 360),
+      },
+    ] as const;
+  }, [insets.bottom, isDrawerOnboardingStep, onboardingStep, screenWidth, topPadding]);
+
   const runTask = async (label: string, task: () => Promise<void>) => {
     if (!apiUrl) {
-      Alert.alert('연결 필요', '.env에 EXPO_PUBLIC_API_URL을 설정하세요.');
+      Alert.alert('연결 오류', '서버에 연결할 수 없습니다. 잠시 후 다시 시도해주세요.');
       return;
     }
     if (!user) {
@@ -433,15 +596,8 @@ export default function HomeScreen() {
       await task();
     } catch (error) {
       if (isUnauthorizedError(error)) {
-        try {
-          await bootstrapWithSessionRecovery();
-          await task();
-          return;
-        } catch (retryError) {
-          const message = retryError instanceof Error ? retryError.message : '알 수 없는 오류';
-          Alert.alert('오류', `${label} 실패: ${message}`);
-          return;
-        }
+        await signOut();
+        return;
       }
 
       const message = error instanceof Error ? error.message : '알 수 없는 오류';
@@ -452,10 +608,38 @@ export default function HomeScreen() {
   };
 
   const ensureUserId = () => {
-    const id = userIdRef.current;
-    if (!id) throw new Error('사용자 ID가 초기화되지 않았습니다.');
-    return id;
+    if (!authUserId) throw new Error('사용자 ID가 초기화되지 않았습니다.');
+    return authUserId;
   };
+
+  const completeOnboarding = useCallback(async () => {
+    if (!onboardingStorageKey) return;
+    try {
+      await setStoredItem(onboardingStorageKey, 'true');
+      onboardingCheckedKeyRef.current = onboardingStorageKey;
+    } finally {
+      setOnboardingStep(null);
+    }
+  }, [onboardingStorageKey]);
+
+  const advanceOnboarding = useCallback(() => {
+    if (!onboardingStep) return;
+    if (onboardingStep === 'hero') {
+      setOnboardingStep('hamburger');
+      return;
+    }
+    if (onboardingStep === 'message') {
+      setOnboardingStep('contacts');
+      return;
+    }
+    if (onboardingStep === 'contacts') {
+      setOnboardingStep('window');
+      return;
+    }
+    if (onboardingStep === 'window') {
+      completeOnboarding().catch(() => {});
+    }
+  }, [completeOnboarding, onboardingStep]);
 
   const triggerCheckinFeedback = () => {
     setCheckinFeedback(true);
@@ -493,7 +677,24 @@ export default function HomeScreen() {
     openSenderInfo('overview', 'generic');
   };
 
+  const openDrawer = () => {
+    if (controlsDisabled) return;
+    if (isOnboardingActive && onboardingStep !== 'hamburger') return;
+    setDrawerOpen(true);
+    if (onboardingStep === 'hamburger') {
+      setOnboardingStep('message');
+    }
+  };
+
+  const closeDrawer = () => {
+    if (isDrawerOnboardingStep) return;
+    setDrawerOpen(false);
+  };
+
   const onPrimaryCheckIn = async () => {
+    if (Platform.OS !== 'web') {
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
     await runTask('오늘 체크인', async () => {
       const userId = ensureUserId();
       const response = await sendCheckIn(userId);
@@ -505,10 +706,17 @@ export default function HomeScreen() {
     });
   };
 
+  const MAX_FREE_EMAILS = 1;
+  const MAX_FREE_PHONES = 1;
+
   const onAddEmail = async () => {
     const email = emailInput.trim();
     if (!email) {
       Alert.alert('입력 필요', '이메일을 먼저 입력하세요.');
+      return;
+    }
+    if ((user?.emergencyEmails.length ?? 0) >= MAX_FREE_EMAILS) {
+      Alert.alert('무료 플랜 제한', `무료 플랜에서는 이메일을 ${MAX_FREE_EMAILS}개까지만 등록할 수 있습니다.`);
       return;
     }
     Keyboard.dismiss();
@@ -525,6 +733,10 @@ export default function HomeScreen() {
     const phone = phoneInput.trim();
     if (!phone) {
       Alert.alert('입력 필요', '전화번호를 먼저 입력하세요.');
+      return;
+    }
+    if ((user?.emergencyPhones.length ?? 0) >= MAX_FREE_PHONES) {
+      Alert.alert('무료 플랜 제한', `무료 플랜에서는 전화번호를 ${MAX_FREE_PHONES}개까지만 등록할 수 있습니다.`);
       return;
     }
     Keyboard.dismiss();
@@ -551,7 +763,7 @@ export default function HomeScreen() {
   };
 
   const onChangeWindow = async (hours: number) => {
-    const userId = userIdRef.current;
+    const userId = authUserId;
     if (!userId || !user) return;
     const prevUser = user;
     setUser({ ...user, checkinWindowHours: hours });
@@ -567,10 +779,11 @@ export default function HomeScreen() {
   };
 
   const onAutoSaveMessage = async () => {
-    const userId = userIdRef.current;
+    const userId = authUserId;
     if (!userId || !user) return;
     try {
       const response = await updateSettings(userId, { alertMessage: messageInput });
+      isEditingMessageRef.current = false;
       setUser(response.user);
       setMessageSaved(true);
       setTimeout(() => setMessageSaved(false), 2000);
@@ -581,39 +794,28 @@ export default function HomeScreen() {
 
   const onDeleteAccount = () => {
     Alert.alert(
-      '계정 삭제',
+      '회원탈퇴',
       '모든 데이터(긴급 연락처, 체크인 기록, 알림 메시지)가 영구적으로 삭제됩니다. 계속하시겠습니까?',
       [
         { text: '취소', style: 'cancel' },
         {
-          text: '삭제',
+          text: '탈퇴',
           style: 'destructive',
           onPress: async () => {
-            const userId = userIdRef.current;
-            if (!userId) return;
+            if (!authUserId) return;
             try {
-              await deleteUser(userId);
-              await deleteStoredItem(USER_ID_KEY);
-              await deleteStoredItem(SESSION_TOKEN_KEY);
-              setSessionToken(null);
-              userIdRef.current = null;
-              setUser(null);
-              setMessageInput(DEFAULT_ALERT_MESSAGE);
-              setDrawerOpen(false);
-              // 새 UUID 생성해서 재부팅 없이 바로 사용 가능하게
-              const newId = `user-${Crypto.randomUUID()}`;
-              await setStoredItem(USER_ID_KEY, newId);
-              const result = await bootstrapUser({
-                userId: newId,
-                timezone: FIXED_TIMEZONE,
-                alertHourLocal: DEFAULT_ALERT_HOUR,
-              });
-              await setStoredItem(SESSION_TOKEN_KEY, result.sessionToken);
-              setSessionToken(result.sessionToken);
-              userIdRef.current = newId;
-              setUser(result.user);
-            } catch {
-              Alert.alert('오류', '계정 삭제에 실패했습니다. 다시 시도해주세요.');
+              await deleteUser(authUserId);
+              try {
+                if (onboardingStorageKey) {
+                  await deleteStoredItem(onboardingStorageKey);
+                }
+              } catch {}
+              onboardingCheckedKeyRef.current = null;
+              setOnboardingStep(null);
+              await signOut();
+            } catch (error) {
+              const message = error instanceof Error ? error.message : '다시 시도해주세요.';
+              Alert.alert('오류', `회원탈퇴에 실패했습니다. ${message}`);
             }
           },
         },
@@ -623,42 +825,54 @@ export default function HomeScreen() {
 
   return (
     <View style={[styles.root, { paddingTop: topPadding, paddingBottom: Math.max(insets.bottom, 20) }]}>
-      <View style={styles.topBar}>
-        <Pressable
-          style={styles.hamburgerButton}
-          onPress={() => setDrawerOpen(true)}
-          disabled={controlsDisabled}
-          accessibilityRole="button"
-          accessibilityLabel="메뉴 열기"
-          hitSlop={14}>
-          <View style={styles.hamburgerLine} />
-          <View style={styles.hamburgerLine} />
-          <View style={styles.hamburgerLine} />
-        </Pressable>
+      <View style={[styles.topBar, hamburgerOnboardingActive ? styles.topBarOnboardingActive : null]}>
+        <View
+          style={[
+            styles.onboardingFocusTarget,
+            hamburgerOnboardingActive ? styles.onboardingFocusHamburgerActive : null,
+          ]}>
+          <Pressable
+            style={styles.hamburgerButton}
+            onPress={openDrawer}
+            disabled={controlsDisabled || (isOnboardingActive && !hamburgerOnboardingActive)}
+            accessibilityRole="button"
+            accessibilityLabel="메뉴 열기"
+            hitSlop={14}>
+            <View style={styles.hamburgerLine} />
+            <View style={styles.hamburgerLine} />
+            <View style={styles.hamburgerLine} />
+          </Pressable>
+        </View>
       </View>
 
-      <View style={[
-        styles.circleOuter,
-        { width: outerSize, height: outerSize, marginTop: heroTopGap },
-        buttonMood === 'neutral' ? styles.circleOuterYellow : null,
-        buttonMood === 'angry' ? styles.circleOuterRed : null,
-      ]}>
-        <Pressable
-          style={({ pressed }) => [
-            styles.circleInner,
-            { width: innerSize, height: innerSize },
-            buttonMood === 'neutral' ? styles.circleInnerYellow : null,
-            buttonMood === 'angry' ? styles.circleInnerRed : null,
-            pressed ? styles.circleInnerPressed : null,
-            checkinFeedback ? styles.circleInnerSuccess : null,
-            controlsDisabled ? styles.buttonDisabled : null,
-          ]}
-          onPress={onPrimaryCheckIn}
-          disabled={controlsDisabled}
-          accessibilityRole="button"
-          accessibilityLabel="오늘 체크인">
-          <FaceIcon mood={buttonMood} />
-        </Pressable>
+      <View
+        style={[
+          styles.onboardingFocusTarget,
+          heroOnboardingActive ? styles.onboardingFocusHeroActive : null,
+        ]}>
+        <View style={[
+          styles.circleOuter,
+          { width: outerSize, height: outerSize, marginTop: heroTopGap },
+          buttonMood === 'neutral' ? styles.circleOuterYellow : null,
+          buttonMood === 'angry' ? styles.circleOuterRed : null,
+        ]}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.circleInner,
+              { width: innerSize, height: innerSize },
+              buttonMood === 'neutral' ? styles.circleInnerYellow : null,
+              buttonMood === 'angry' ? styles.circleInnerRed : null,
+              pressed ? styles.circleInnerPressed : null,
+              checkinFeedback ? styles.circleInnerSuccess : null,
+              controlsDisabled ? styles.buttonDisabled : null,
+            ]}
+            onPress={onPrimaryCheckIn}
+            disabled={controlsDisabled || isOnboardingActive}
+            accessibilityRole="button"
+            accessibilityLabel="오늘 체크인">
+            <FaceIcon mood={buttonMood} />
+          </Pressable>
+        </View>
       </View>
 
       <View style={styles.noticeSpacer} />
@@ -666,26 +880,29 @@ export default function HomeScreen() {
       <View style={[styles.noticeWrap, { marginBottom: noticeBottomGap }]}>
         <View style={styles.noticeCard}>
           <View style={styles.noticeRow}>
-            <View style={styles.noticePrefixCircle}>
-              <ThemedText style={styles.noticePrefixText}>!</ThemedText>
+            <View style={[styles.noticePrefixCircle, noticeAccentStyles.circle]}>
+              <ThemedText style={[styles.noticePrefixText, noticeAccentStyles.text]}>!</ThemedText>
             </View>
-            <ThemedText style={styles.noticeText}>
-              {noticeRemainingText} 내 활동이 없으면, 즉시 보호자에게 알림을 발송합니다.
-            </ThemedText>
+            <ThemedText style={styles.noticeText}>{noticeBodyText}</ThemedText>
           </View>
         </View>
       </View>
 
       {drawerOpen ? (
         <View style={styles.drawerLayer}>
-          <View style={[styles.drawerPanel, { paddingTop: Math.max(insets.top + 20, 40) }]}>
-
+          <View
+            style={[
+              styles.drawerPanel,
+              isDrawerOnboardingStep ? styles.drawerPanelOnboardingDimmed : null,
+              { paddingTop: Math.max(insets.top + 20, 40) },
+            ]}>
             {/* 헤더 */}
-            <View style={styles.drawerHeader}>
+            <View style={[styles.drawerHeader, isDrawerOnboardingStep ? styles.onboardingDrawerSectionDimmed : null]}>
               <ThemedText style={styles.drawerTitle}>설정</ThemedText>
               <Pressable
-                onPress={() => setDrawerOpen(false)}
+                onPress={closeDrawer}
                 style={styles.closeButton}
+                disabled={isDrawerOnboardingStep}
                 hitSlop={12}
                 accessibilityRole="button"
                 accessibilityLabel="설정 닫기">
@@ -694,6 +911,7 @@ export default function HomeScreen() {
             </View>
 
             <ScrollView
+              ref={drawerScrollRef}
               contentContainerStyle={[
                 styles.drawerContent,
                 { paddingBottom: Math.max(insets.bottom + 24, 40) },
@@ -701,123 +919,160 @@ export default function HomeScreen() {
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled">
 
-              {/* 알림 메시지 */}
-              <SectionLabel text="알림 메시지" />
-              <View style={styles.messageInputWrap}>
-                <TextInput
-                  value={messageInput}
-                  onChangeText={(text) =>
-                    setMessageInput(truncateCodePoints(text, ALERT_MESSAGE_MAX_CHARACTERS))
-                  }
-                  onBlur={onAutoSaveMessage}
-                  style={styles.messageInput}
-                  multiline
-                  numberOfLines={4}
-                  textAlignVertical="top"
-                  maxLength={ALERT_MESSAGE_MAX_CHARACTERS}
+              <View
+                pointerEvents={messageOnboardingActive ? 'none' : 'auto'}
+                onLayout={(event) => {
+                  drawerSectionOffsetsRef.current.message = event.nativeEvent.layout.y;
+                }}
+                style={[
+                  styles.onboardingDrawerSection,
+                  messageOnboardingActive ? styles.onboardingDrawerSectionActive : null,
+                  isDrawerOnboardingStep && !messageOnboardingActive ? styles.onboardingDrawerSectionDimmed : null,
+                ]}>
+                {/* 알림 메시지 */}
+                <SectionLabel text="알림 메시지" />
+                <View style={styles.messageInputWrap}>
+                  <TextInput
+                    value={messageInput}
+                    onChangeText={(text) =>
+                      {
+                        isEditingMessageRef.current = true;
+                        setMessageInput(truncateCodePoints(text, ALERT_MESSAGE_MAX_CHARACTERS));
+                      }
+                    }
+                    onFocus={() => {
+                      isEditingMessageRef.current = true;
+                    }}
+                    onBlur={onAutoSaveMessage}
+                    style={styles.messageInput}
+                    multiline
+                    numberOfLines={4}
+                    textAlignVertical="top"
+                    maxLength={ALERT_MESSAGE_MAX_CHARACTERS}
+                  />
+                  <ThemedText style={styles.messageLimitHint}>
+                    {`${countCodePoints(messageInput)}/${ALERT_MESSAGE_MAX_CHARACTERS}자`}
+                  </ThemedText>
+                </View>
+                {messageSaved ? (
+                  <ThemedText style={styles.messageSavedHint}>저장됨 ✓</ThemedText>
+                ) : null}
+              </View>
+
+              <View
+                pointerEvents={contactsOnboardingActive ? 'none' : 'auto'}
+                onLayout={(event) => {
+                  drawerSectionOffsetsRef.current.contacts = event.nativeEvent.layout.y;
+                }}
+                style={[
+                  styles.onboardingDrawerSection,
+                  contactsOnboardingActive ? styles.onboardingDrawerSectionActive : null,
+                  isDrawerOnboardingStep && !contactsOnboardingActive ? styles.onboardingDrawerSectionDimmed : null,
+                ]}>
+                {/* 긴급 연락처 */}
+                <SectionLabel
+                  text="긴급 연락처"
+                  onInfo={showContactSenderInfo}
                 />
-                <ThemedText style={styles.messageLimitHint}>
-                  {`${countCodePoints(messageInput)}/${ALERT_MESSAGE_MAX_CHARACTERS}자`}
-                </ThemedText>
-              </View>
-              {messageSaved ? (
-                <ThemedText style={styles.messageSavedHint}>저장됨 ✓</ThemedText>
-              ) : null}
 
-              {/* 긴급 연락처 */}
-              <SectionLabel
-                text="긴급 연락처"
-                onInfo={showContactSenderInfo}
-              />
-
-              {/* 탭 (추가 입력용) */}
-              <View style={styles.contactTabBar}>
-                <Pressable
-                  style={[styles.contactTab, contactTab === 'email' && styles.contactTabActive]}
-                  onPress={() => setContactTab('email')}>
-                  <ThemedText style={[styles.contactTabText, contactTab === 'email' && styles.contactTabTextActive]}>
-                    이메일
-                  </ThemedText>
-                </Pressable>
-                <Pressable
-                  style={[styles.contactTab, contactTab === 'phone' && styles.contactTabActive]}
-                  onPress={() => setContactTab('phone')}>
-                  <ThemedText style={[styles.contactTabText, contactTab === 'phone' && styles.contactTabTextActive]}>
-                    전화번호
-                  </ThemedText>
-                </Pressable>
-              </View>
-
-              {/* 입력 필드 */}
-              {contactTab === 'email' ? (
-                <View style={styles.emailRow}>
-                  <TextInput
-                    value={emailInput}
-                    onChangeText={setEmailInput}
-                    style={[styles.input, styles.emailInput]}
-                    autoCapitalize="none"
-                    keyboardType="email-address"
-                    placeholder="example@email.com"
-                    placeholderTextColor="#b0b8c1"
-                  />
-                  <MenuButton text="추가" onPress={onAddEmail} disabled={controlsDisabled} compact />
-                </View>
-              ) : (
-                <View style={styles.emailRow}>
-                  <TextInput
-                    value={phoneInput}
-                    onChangeText={setPhoneInput}
-                    style={[styles.input, styles.emailInput]}
-                    autoCapitalize="none"
-                    keyboardType="phone-pad"
-                    placeholder="010-0000-0000"
-                    placeholderTextColor="#b0b8c1"
-                  />
-                  <MenuButton text="추가" onPress={onAddPhone} disabled={controlsDisabled} compact />
-                </View>
-              )}
-
-              {/* 통합 연락처 목록 */}
-              {(user?.emergencyEmails.length ?? 0) + (user?.emergencyPhones.length ?? 0) > 0 ? (
-                <View style={styles.emailList}>
-                  {[
-                    ...(user?.emergencyEmails ?? []).map(v => ({ type: 'email' as const, value: v })),
-                    ...(user?.emergencyPhones ?? []).map(v => ({ type: 'phone' as const, value: v })),
-                  ].map((item, idx, arr) => (
-                    <View
-                      key={item.value}
-                      style={[styles.emailItem, idx < arr.length - 1 && styles.emailItemBorder]}>
-                      <View style={styles.emailDot} />
-                      <ThemedText style={styles.emailText} numberOfLines={1}>
-                        {item.type === 'phone' ? formatPhone(item.value) : item.value}
-                      </ThemedText>
-                      <Pressable
-                        onPress={() => item.type === 'email' ? onRemoveEmail(item.value) : onRemovePhone(item.value)}
-                        disabled={controlsDisabled}
-                        style={styles.deletePill}
-                        hitSlop={8}>
-                        <ThemedText style={styles.deletePillText}>삭제</ThemedText>
-                      </Pressable>
-                    </View>
-                  ))}
-                </View>
-              ) : (
-                <ThemedText style={styles.muted}>등록된 연락처가 없습니다.</ThemedText>
-              )}
-
-              {/* 알림 시간 */}
-              <SectionLabel text="알림 시간" />
-              <View style={styles.contactTabBar}>
-                {WINDOW_OPTIONS.map((h) => (
+                {/* 탭 (추가 입력용) */}
+                <View style={styles.contactTabBar}>
                   <Pressable
-                    key={h}
-                    style={[styles.contactTab, (user?.checkinWindowHours ?? 48) === h && styles.contactTabActive]}
-                    onPress={() => onChangeWindow(h)}>
-                    <ThemedText style={[styles.contactTabText, (user?.checkinWindowHours ?? 48) === h && styles.contactTabTextActive]}>
-                      {formatWindowOption(h)}
+                    style={[styles.contactTab, contactTab === 'email' && styles.contactTabActive]}
+                    onPress={() => setContactTab('email')}>
+                    <ThemedText style={[styles.contactTabText, contactTab === 'email' && styles.contactTabTextActive]}>
+                      이메일
                     </ThemedText>
                   </Pressable>
-                ))}
+                  <Pressable
+                    style={[styles.contactTab, contactTab === 'phone' && styles.contactTabActive]}
+                    onPress={() => setContactTab('phone')}>
+                    <ThemedText style={[styles.contactTabText, contactTab === 'phone' && styles.contactTabTextActive]}>
+                      전화번호
+                    </ThemedText>
+                  </Pressable>
+                </View>
+
+                {/* 입력 필드 */}
+                {contactTab === 'email' ? (
+                  <View style={styles.emailRow}>
+                    <TextInput
+                      value={emailInput}
+                      onChangeText={setEmailInput}
+                      style={[styles.input, styles.emailInput]}
+                      autoCapitalize="none"
+                      keyboardType="email-address"
+                      placeholder="example@email.com"
+                      placeholderTextColor="#b0b8c1"
+                    />
+                    <MenuButton text="추가" onPress={onAddEmail} disabled={controlsDisabled} compact />
+                  </View>
+                ) : (
+                  <View style={styles.emailRow}>
+                    <TextInput
+                      value={phoneInput}
+                      onChangeText={setPhoneInput}
+                      style={[styles.input, styles.emailInput]}
+                      autoCapitalize="none"
+                      keyboardType="phone-pad"
+                      placeholder="010-0000-0000"
+                      placeholderTextColor="#b0b8c1"
+                    />
+                    <MenuButton text="추가" onPress={onAddPhone} disabled={controlsDisabled} compact />
+                  </View>
+                )}
+
+                {/* 통합 연락처 목록 */}
+                {(user?.emergencyEmails.length ?? 0) + (user?.emergencyPhones.length ?? 0) > 0 ? (
+                  <View style={styles.emailList}>
+                    {[
+                      ...(user?.emergencyEmails ?? []).map(v => ({ type: 'email' as const, value: v })),
+                      ...(user?.emergencyPhones ?? []).map(v => ({ type: 'phone' as const, value: v })),
+                    ].map((item, idx, arr) => (
+                      <View
+                        key={item.value}
+                        style={[styles.emailItem, idx < arr.length - 1 && styles.emailItemBorder]}>
+                        <View style={styles.emailDot} />
+                        <ThemedText style={styles.emailText} numberOfLines={1}>
+                          {item.type === 'phone' ? formatPhone(item.value) : item.value}
+                        </ThemedText>
+                        <Pressable
+                          onPress={() => item.type === 'email' ? onRemoveEmail(item.value) : onRemovePhone(item.value)}
+                          disabled={controlsDisabled}
+                          style={styles.deletePill}
+                          hitSlop={8}>
+                          <ThemedText style={styles.deletePillText}>삭제</ThemedText>
+                        </Pressable>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+
+              <View
+                pointerEvents={windowOnboardingActive ? 'none' : 'auto'}
+                onLayout={(event) => {
+                  drawerSectionOffsetsRef.current.window = event.nativeEvent.layout.y;
+                }}
+                style={[
+                  styles.onboardingDrawerSection,
+                  windowOnboardingActive ? styles.onboardingDrawerSectionActive : null,
+                  isDrawerOnboardingStep && !windowOnboardingActive ? styles.onboardingDrawerSectionDimmed : null,
+                ]}>
+                {/* 알림 시간 */}
+                <SectionLabel text="알림 시간" />
+                <View style={styles.contactTabBar}>
+                  {WINDOW_OPTIONS.map((h) => (
+                    <Pressable
+                      key={h}
+                      style={[styles.contactTab, (user?.checkinWindowHours ?? 48) === h && styles.contactTabActive]}
+                      onPress={() => onChangeWindow(h)}>
+                      <ThemedText style={[styles.contactTabText, (user?.checkinWindowHours ?? 48) === h && styles.contactTabTextActive]}>
+                        {formatWindowOption(h)}
+                      </ThemedText>
+                    </Pressable>
+                  ))}
+                </View>
               </View>
 
               {/* 체크인 현황 */}
@@ -834,14 +1089,26 @@ export default function HomeScreen() {
                 />
               </View>
 
-              {/* 계정 삭제 */}
-              <Pressable onPress={onDeleteAccount} style={styles.deleteAccountButton}>
-                <ThemedText style={styles.deleteAccountText}>계정 및 데이터 삭제</ThemedText>
-              </Pressable>
+              {/* 로그아웃 / 회원탈퇴 */}
+              <View style={isDrawerOnboardingStep ? styles.onboardingDrawerSectionDimmed : undefined}>
+                <Pressable onPress={() => signOut()} style={styles.logoutButton}>
+                  <ThemedText style={styles.logoutButtonText}>로그아웃</ThemedText>
+                </Pressable>
+                <Pressable onPress={onDeleteAccount} style={styles.deleteAccountButton}>
+                  <ThemedText style={styles.deleteAccountText}>회원탈퇴</ThemedText>
+                </Pressable>
+              </View>
 
             </ScrollView>
           </View>
-          <Pressable style={styles.drawerBackdrop} onPress={() => setDrawerOpen(false)} />
+          <Pressable
+            style={[
+              styles.drawerBackdrop,
+              isDrawerOnboardingStep ? styles.drawerBackdropOnboarding : null,
+            ]}
+            onPress={closeDrawer}
+            disabled={isDrawerOnboardingStep}
+          />
         </View>
       ) : null}
 
@@ -905,6 +1172,26 @@ export default function HomeScreen() {
           </View>
         </View>
       ) : null}
+
+      {onboardingCopy && onboardingCardStyle ? (
+        <View style={styles.onboardingLayer} pointerEvents="box-none">
+          {!isDrawerOnboardingStep ? <View style={styles.onboardingDim} /> : null}
+          <View style={onboardingCardStyle}>
+            <View style={styles.onboardingBadge}>
+              <ThemedText style={styles.onboardingBadgeText}>사용 안내</ThemedText>
+            </View>
+            <ThemedText style={styles.onboardingTitle}>{onboardingCopy.title}</ThemedText>
+            <ThemedText style={styles.onboardingBody}>{onboardingCopy.body}</ThemedText>
+            <View style={styles.onboardingActionRow}>
+              {onboardingCopy.actionLabel ? (
+                <Pressable style={styles.onboardingNextButton} onPress={advanceOnboarding}>
+                  <ThemedText style={styles.onboardingNextText}>{onboardingCopy.actionLabel}</ThemedText>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -913,6 +1200,18 @@ function formatDateTime(iso: string) {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return '-';
   return parsed.toLocaleString();
+}
+
+function formatEmergencySentAt(iso: string) {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '-';
+  const month = parsed.getMonth() + 1;
+  const day = parsed.getDate();
+  const rawHour = parsed.getHours();
+  const minute = String(parsed.getMinutes()).padStart(2, '0');
+  const period = rawHour >= 12 ? 'PM' : 'AM';
+  const hour12 = rawHour % 12 || 12;
+  return `${month}월 ${day}일 ${hour12}:${minute} ${period}`;
 }
 
 function formatPhone(phone: string) {
@@ -943,17 +1242,25 @@ function formatHoursMinutes(ms: number) {
 }
 
 function FaceIcon({ mood }: { mood: 'happy' | 'neutral' | 'angry' }) {
+  const source =
+    mood === 'happy'
+      ? require('@/assets/images/ghost-button-beta-cutout.png')
+      : mood === 'neutral'
+        ? require('@/assets/images/ghost-button-cutout.png')
+        : require('@/assets/images/ghost-button-angry-cutout.png');
+
   return (
     <View style={styles.faceWrap}>
-      <View style={styles.faceCircle}>
-        <View style={styles.faceEyes}>
-          <View style={styles.faceEye} />
-          <View style={styles.faceEye} />
-        </View>
-        {mood === 'happy' && <View style={styles.faceSmile} />}
-        {mood === 'neutral' && <View style={styles.faceMouth} />}
-        {mood === 'angry' && <View style={styles.faceFrown} />}
-      </View>
+      <Image
+        source={source}
+        contentFit="contain"
+        style={[
+          styles.ghostImage,
+          mood === 'happy' ? styles.ghostImageHappy : null,
+          mood === 'neutral' ? styles.ghostImageNeutral : null,
+          mood === 'angry' ? styles.ghostImageAngry : null,
+        ]}
+      />
     </View>
   );
 }
@@ -1019,6 +1326,11 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     paddingHorizontal: 16,
   },
+  topBarOnboardingActive: {
+    position: 'relative',
+    zIndex: 70,
+    elevation: 24,
+  },
   hamburgerButton: {
     width: 58,
     height: 46,
@@ -1047,10 +1359,10 @@ const styles = StyleSheet.create({
   },
   circleInner: {
     borderRadius: 999,
-    backgroundColor: '#56cc7d',
+    backgroundColor: '#4ecb71',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#56cc7d',
+    shadowColor: '#4ecb71',
     shadowOpacity: 0.36,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 8 },
@@ -1073,62 +1385,23 @@ const styles = StyleSheet.create({
     shadowRadius: 22,
   },
   faceWrap: {
-    width: 90,
-    height: 90,
+    width: 176,
+    height: 176,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  faceCircle: {
-    width: 62,
-    height: 62,
-    borderRadius: 31,
-    borderWidth: 3.5,
-    borderColor: '#ffffff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'transparent',
-    gap: 10,
-    paddingTop: 4,
+  ghostImage: {
+    width: 168,
+    height: 168,
   },
-  faceEyes: {
-    flexDirection: 'row',
-    gap: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
+  ghostImageHappy: {
+    opacity: 1,
   },
-  faceEye: {
-    width: 6,
-    height: 8,
-    borderRadius: 99,
-    backgroundColor: '#ffffff',
+  ghostImageNeutral: {
+    opacity: 0.92,
   },
-  faceSmile: {
-    width: 24,
-    height: 12,
-    borderBottomWidth: 3,
-    borderLeftWidth: 0,
-    borderRightWidth: 0,
-    borderTopWidth: 0,
-    borderColor: '#ffffff',
-    borderBottomLeftRadius: 12,
-    borderBottomRightRadius: 12,
-  },
-  faceMouth: {
-    width: 20,
-    height: 3,
-    backgroundColor: '#ffffff',
-    borderRadius: 2,
-  },
-  faceFrown: {
-    width: 24,
-    height: 12,
-    borderTopWidth: 3,
-    borderLeftWidth: 0,
-    borderRightWidth: 0,
-    borderBottomWidth: 0,
-    borderColor: '#ffffff',
-    borderTopLeftRadius: 12,
-    borderTopRightRadius: 12,
+  ghostImageAngry: {
+    opacity: 0.88,
   },
   noticeSpacer: {
     flex: 1,
@@ -1157,15 +1430,31 @@ const styles = StyleSheet.create({
     height: 18,
     borderRadius: 999,
     borderWidth: 1.5,
-    borderColor: '#2dbf68',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  noticePrefixCircleGreen: {
+    borderColor: '#4ecb71',
+  },
+  noticePrefixCircleYellow: {
+    borderColor: '#f5a623',
+  },
+  noticePrefixCircleRed: {
+    borderColor: '#ef4444',
+  },
   noticePrefixText: {
-    color: '#2dbf68',
     fontSize: 11,
     fontWeight: '700',
     lineHeight: 12,
+  },
+  noticePrefixTextGreen: {
+    color: '#4ecb71',
+  },
+  noticePrefixTextYellow: {
+    color: '#f5a623',
+  },
+  noticePrefixTextRed: {
+    color: '#ef4444',
   },
   noticeText: {
     flex: 1,
@@ -1173,6 +1462,132 @@ const styles = StyleSheet.create({
     color: '#8b94a0',
     lineHeight: 21,
     fontSize: 13,
+  },
+  onboardingFocusTarget: {
+    position: 'relative',
+  },
+  onboardingFocusHeroActive: {
+    alignSelf: 'center',
+    zIndex: 70,
+    elevation: 24,
+  },
+  onboardingFocusHamburgerActive: {
+    backgroundColor: '#f7f9f8',
+    borderRadius: 16,
+    zIndex: 70,
+    elevation: 24,
+  },
+  onboardingDrawerSection: {
+    marginHorizontal: -10,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderRadius: 18,
+  },
+  onboardingDrawerSectionActive: {
+    position: 'relative',
+    zIndex: 70,
+    elevation: 24,
+    backgroundColor: '#ffffff',
+    borderWidth: 2,
+    borderColor: '#4ecb71',
+    shadowColor: '#000000',
+    shadowOpacity: 0.12,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  onboardingDrawerSectionDimmed: {
+    opacity: 0.25,
+  },
+  onboardingLayer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 50,
+  },
+  onboardingDim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.46)',
+  },
+  onboardingCard: {
+    position: 'absolute',
+    zIndex: 60,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#d8e4dc',
+    backgroundColor: '#ffffff',
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+    shadowColor: '#000000',
+    shadowOpacity: 0.18,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 20,
+  },
+  onboardingCardTop: {
+    maxWidth: 340,
+  },
+  onboardingCardBottom: {
+    alignSelf: 'center',
+  },
+  onboardingCardDrawer: {
+  },
+  onboardingBadge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: '#ecfdf3',
+    marginBottom: 8,
+  },
+  onboardingBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#15803d',
+  },
+  onboardingTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#0f172a',
+    marginBottom: 6,
+  },
+  onboardingBody: {
+    fontSize: 14,
+    lineHeight: 21,
+    color: '#334155',
+  },
+  onboardingActionRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: 14,
+  },
+  onboardingSkipButton: {
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#d5dde5',
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    flex: 1,
+  },
+  onboardingSkipText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  onboardingNextButton: {
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: '#4ecb71',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    flex: 1,
+  },
+  onboardingNextText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#ffffff',
   },
 
   /* Sender info modal */
@@ -1310,6 +1725,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.4)',
   },
+  drawerBackdropOnboarding: {
+    backgroundColor: 'rgba(15, 23, 42, 0.52)',
+  },
   drawerPanel: {
     width: '82%',
     maxWidth: 340,
@@ -1321,6 +1739,9 @@ const styles = StyleSheet.create({
     shadowRadius: 24,
     shadowOffset: { width: 6, height: 0 },
     elevation: 16,
+  },
+  drawerPanelOnboardingDimmed: {
+    backgroundColor: '#dfe6e2',
   },
   drawerHeader: {
     flexDirection: 'row',
@@ -1368,7 +1789,7 @@ const styles = StyleSheet.create({
     width: 3,
     height: 14,
     borderRadius: 99,
-    backgroundColor: '#56cc7d',
+    backgroundColor: '#4ecb71',
   },
   sectionLabelText: {
     fontSize: 12,
@@ -1441,11 +1862,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    marginTop: 12,
   },
   emailInput: {
     flex: 1,
   },
   emailList: {
+    marginTop: 12,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: '#e5ede8',
@@ -1468,7 +1891,7 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 99,
-    backgroundColor: '#56cc7d',
+    backgroundColor: '#4ecb71',
     flexShrink: 0,
   },
   emailText: {
@@ -1524,7 +1947,22 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-end',
     fontSize: 12,
     fontWeight: '600',
-    color: '#56cc7d',
+    color: '#4ecb71',
+  },
+  logoutButton: {
+    borderWidth: 1,
+    borderColor: '#d1d5db',
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    backgroundColor: '#f9fafb',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  logoutButtonText: {
+    color: '#374151',
+    fontWeight: '600',
+    fontSize: 14,
   },
   deleteAccountButton: {
     borderWidth: 1,
@@ -1577,7 +2015,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#56cc7d',
+    backgroundColor: '#4ecb71',
   },
   menuButtonCompact: {
     minHeight: 46,

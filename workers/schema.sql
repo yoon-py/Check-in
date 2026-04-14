@@ -13,13 +13,22 @@ CREATE TABLE IF NOT EXISTS users (
   last_check_in_at TEXT,
   pending_alert  TEXT,
   expo_push_token TEXT,
-  push_reminders_sent TEXT NOT NULL DEFAULT '[]'
+  push_reminders_sent TEXT NOT NULL DEFAULT '[]',
+  google_id      TEXT,
+  apple_id       TEXT,
+  phone          TEXT,
+  email          TEXT
 );
 
--- Migration for existing databases:
--- ALTER TABLE users ADD COLUMN auth_token TEXT;
--- ALTER TABLE users ADD COLUMN expo_push_token TEXT;
--- ALTER TABLE users ADD COLUMN push_reminders_sent TEXT NOT NULL DEFAULT '[]';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_apple_id ON users(apple_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
+
+CREATE TABLE IF NOT EXISTS phone_verification (
+  phone      TEXT PRIMARY KEY,
+  code       TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS alert_history (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,

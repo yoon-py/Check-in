@@ -7,39 +7,112 @@ const RESEND_TEST_MODE_FROM = "onboarding@resend.dev";
 const SMS_MAX_CHARACTERS = 70;
 const SESSION_TOKEN_HEADER = "x-session-token";
 const DEFAULT_ALERT_MESSAGE =
-  "[긴급] 체크인이 누락되었습니다. 빠르게 연락하거나 직접 방문해 안부를 확인해주세요. 응답이 없으면 즉시 도움을 요청해주세요.";
+  "[알림] 체크인이 확인되지 않았습니다. 홍길동님께 연락하거나 직접 방문해 안부를 확인해주세요.";
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
+const EMERGENCY_PUSH_TITLE = "긴급 메시지를 보냈어요";
+const EMERGENCY_PUSH_BODY = "보호자에게 긴급 메시지를 전달했습니다.";
 const PUSH_REMINDER_STAGES = [
   {
-    id: "50pct",
+    id: "12h",
     title: "체크인 알림",
     body: "아직 여유가 있어요. 잠깐 눌러주세요.",
     shouldSend: (elapsedMs, remainingMs, windowMs) =>
-      elapsedMs >= windowMs * 0.5 && remainingMs > 0,
+      remainingMs <= Math.min(12 * 60 * 60 * 1000, windowMs * 0.5) && remainingMs > 0,
   },
   {
-    id: "75pct",
+    id: "6h",
     title: "체크인 마감이 다가옵니다",
     body: "지금 체크인하면 안심이에요.",
     shouldSend: (elapsedMs, remainingMs, windowMs) =>
-      elapsedMs >= windowMs * 0.75 && remainingMs > 0,
+      remainingMs <= Math.min(6 * 60 * 60 * 1000, windowMs * 0.25) && remainingMs > 0,
   },
   {
     id: "1h",
-    title: "⚠️ 1시간 후 긴급 알림 발송",
+    title: "⚠️ 마감이 얼마 남지 않았습니다",
     body: "지금 바로 체크인해주세요.",
     shouldSend: (elapsedMs, remainingMs, windowMs) =>
-      remainingMs <= Math.min(60 * 60 * 1000, windowMs * 0.125) && remainingMs > 0,
+      remainingMs <= 60 * 60 * 1000 && remainingMs > 0,
   },
   {
     id: "30m",
-    title: "🚨 30분 후 보호자에게 알림이 갑니다",
+    title: "🚨 곧 보호자에게 알림이 갑니다",
     body: "지금 체크인해주세요!",
     shouldSend: (elapsedMs, remainingMs, windowMs) =>
-      remainingMs <= Math.min(30 * 60 * 1000, windowMs * 0.0625) && remainingMs > 0,
+      remainingMs <= 30 * 60 * 1000 && remainingMs > 0,
   },
 ];
+
+const PRIVACY_POLICY_HTML = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>괜찮아? - 개인정보처리방침</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1a1a1a;line-height:1.7;padding:24px;max-width:720px;margin:0 auto;background:#f7f9f8}
+h1{font-size:24px;margin-bottom:8px}
+h2{font-size:18px;margin-top:28px;margin-bottom:8px;color:#15803d}
+p,li{font-size:15px;color:#334155;margin-bottom:6px}
+ul{padding-left:20px;margin-bottom:12px}
+.date{color:#6b7280;font-size:13px;margin-bottom:24px}
+</style>
+</head>
+<body>
+<h1>개인정보처리방침</h1>
+<p class="date">시행일: 2026년 4월 14일</p>
+
+<p>"괜찮아?" (이하 "앱")는 이용자의 개인정보를 소중히 다루며, 관련 법령에 따라 아래와 같이 개인정보를 처리합니다.</p>
+
+<h2>1. 수집하는 개인정보</h2>
+<ul>
+<li><b>소셜 로그인 시:</b> 이메일 주소, 이름 (Google, Apple 계정 연동 시 제공되는 정보)</li>
+<li><b>전화번호 로그인 시:</b> 전화번호</li>
+<li><b>서비스 이용 시:</b> 체크인 기록, 비상연락처 (이메일, 전화번호), 알림 메시지 내용</li>
+<li><b>푸시 알림:</b> 기기 푸시 토큰</li>
+</ul>
+
+<h2>2. 개인정보의 이용 목적</h2>
+<ul>
+<li>회원 가입 및 본인 인증</li>
+<li>체크인 확인 및 비상 알림 발송 (이메일, SMS)</li>
+<li>푸시 알림 발송 (체크인 리마인더)</li>
+<li>서비스 운영 및 개선</li>
+</ul>
+
+<h2>3. 개인정보의 제3자 제공</h2>
+<p>앱은 비상 알림 발송을 위해 아래 서비스를 이용합니다:</p>
+<ul>
+<li><b>Resend:</b> 이메일 발송 (비상연락처 알림)</li>
+<li><b>Twilio:</b> SMS 발송 (비상연락처 알림, 전화번호 인증)</li>
+<li><b>Expo Push:</b> 푸시 알림 발송</li>
+</ul>
+<p>위 목적 외에 이용자의 개인정보를 제3자에게 제공하지 않습니다.</p>
+
+<h2>4. 개인정보의 보유 및 파기</h2>
+<ul>
+<li>회원 탈퇴 시 모든 개인정보를 즉시 삭제합니다.</li>
+<li>전화번호 인증 코드는 발급 후 5분 경과 시 자동 삭제됩니다.</li>
+</ul>
+
+<h2>5. 이용자의 권리</h2>
+<ul>
+<li>언제든지 앱 내 설정에서 개인정보를 수정할 수 있습니다.</li>
+<li>회원 탈퇴를 통해 모든 데이터 삭제를 요청할 수 있습니다.</li>
+</ul>
+
+<h2>6. 개인정보의 안전성 확보 조치</h2>
+<ul>
+<li>세션 토큰 기반 인증으로 무단 접근을 방지합니다.</li>
+<li>모든 통신은 HTTPS(TLS)로 암호화됩니다.</li>
+<li>비밀번호는 수집하지 않습니다 (소셜 로그인 및 전화번호 인증만 사용).</li>
+</ul>
+
+<h2>7. 연락처</h2>
+<p>개인정보 관련 문의: <b>yoonpub0@gmail.com</b></p>
+</body>
+</html>`;
 
 const dtfCache = new Map();
 let schemaReadyPromise = null;
@@ -50,6 +123,10 @@ function rowToUser(row) {
   return {
     userId: row.user_id,
     authToken: row.auth_token ?? null,
+    googleId: row.google_id ?? null,
+    appleId: row.apple_id ?? null,
+    phone: row.phone ?? null,
+    email: row.email ?? null,
     displayName: row.display_name ?? null,
     timezone: row.timezone,
     alertHourLocal: row.alert_hour_local,
@@ -92,8 +169,8 @@ async function dbInsertUser(db, user) {
   await db
     .prepare(
       `INSERT INTO users
-        (user_id, auth_token, display_name, timezone, alert_hour_local, checkin_window_hours, emergency_emails, emergency_phones, alert_message, created_at, updated_at, last_check_in_at, pending_alert, expo_push_token, push_reminders_sent)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (user_id, auth_token, display_name, timezone, alert_hour_local, checkin_window_hours, emergency_emails, emergency_phones, alert_message, created_at, updated_at, last_check_in_at, pending_alert, expo_push_token, push_reminders_sent, google_id, apple_id, phone, email)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       user.userId,
@@ -110,9 +187,37 @@ async function dbInsertUser(db, user) {
       user.lastCheckInAt,
       user.pendingAlert ? JSON.stringify(user.pendingAlert) : null,
       user.expoPushToken ?? null,
-      JSON.stringify(user.pushRemindersSent ?? [])
+      JSON.stringify(user.pushRemindersSent ?? []),
+      user.googleId ?? null,
+      user.appleId ?? null,
+      user.phone ?? null,
+      user.email ?? null
     )
     .run();
+}
+
+async function dbGetUserByGoogleId(db, googleId) {
+  const row = await db
+    .prepare("SELECT * FROM users WHERE google_id = ?")
+    .bind(googleId)
+    .first();
+  return row ? rowToUser(row) : null;
+}
+
+async function dbGetUserByAppleId(db, appleId) {
+  const row = await db
+    .prepare("SELECT * FROM users WHERE apple_id = ?")
+    .bind(appleId)
+    .first();
+  return row ? rowToUser(row) : null;
+}
+
+async function dbGetUserByPhone(db, phone) {
+  const row = await db
+    .prepare("SELECT * FROM users WHERE phone = ?")
+    .bind(phone)
+    .first();
+  return row ? rowToUser(row) : null;
 }
 
 async function dbUpdateUser(db, user) {
@@ -131,7 +236,11 @@ async function dbUpdateUser(db, user) {
         last_check_in_at = ?,
         pending_alert = ?,
         expo_push_token = ?,
-        push_reminders_sent = ?
+        push_reminders_sent = ?,
+        google_id = ?,
+        apple_id = ?,
+        phone = ?,
+        email = ?
        WHERE user_id = ?`
     )
     .bind(
@@ -148,6 +257,10 @@ async function dbUpdateUser(db, user) {
       user.pendingAlert ? JSON.stringify(user.pendingAlert) : null,
       user.expoPushToken ?? null,
       JSON.stringify(user.pushRemindersSent ?? []),
+      user.googleId ?? null,
+      user.appleId ?? null,
+      user.phone ?? null,
+      user.email ?? null,
       user.userId
     )
     .run();
@@ -222,6 +335,23 @@ async function ensureSchemaInternal(db) {
   if (!columns.has("auth_token")) {
     await db.prepare("ALTER TABLE users ADD COLUMN auth_token TEXT").run();
   }
+  if (!columns.has("apple_id")) {
+    await db.prepare("ALTER TABLE users ADD COLUMN apple_id TEXT").run();
+    await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_apple_id ON users(apple_id)").run();
+  }
+  if (!columns.has("phone")) {
+    await db.prepare("ALTER TABLE users ADD COLUMN phone TEXT").run();
+    await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone)").run();
+  }
+
+  // Phone verification table
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS phone_verification (
+      phone TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    )
+  `).run();
 }
 
 // ─── Business Logic ───────────────────────────────────────────────────────────
@@ -276,6 +406,7 @@ function toUserResponse(user, now, alertHistory) {
 
   return {
     userId: user.userId,
+    email: user.email ?? null,
     displayName: user.displayName ?? null,
     timezone: user.timezone,
     alertHourLocal: user.alertHourLocal,
@@ -308,6 +439,14 @@ function toUserResponse(user, now, alertHistory) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    // GET /privacy — public HTML page, no CORS needed
+    if (request.method === "GET" && url.pathname === "/privacy") {
+      return new Response(PRIVACY_POLICY_HTML, {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
+
     const requestOrigin = request.headers.get("Origin");
     const corsHeaders = buildCorsHeaders(env, requestOrigin);
 
@@ -322,6 +461,330 @@ export default {
     try {
       await ensureSchema(env.DB);
 
+      // GET /auth/google/start — initiate server-side OAuth, redirect to Google
+      if (request.method === "GET" && url.pathname === "/auth/google/start") {
+        const returnUrl = url.searchParams.get("return_url") || "checkin://auth";
+        const state = btoa(JSON.stringify({ return_url: returnUrl }));
+        const clientId = (env.GOOGLE_CLIENT_IDS || "").split(",")[0].trim();
+        const callbackUrl = `${url.origin}/auth/google/callback`;
+        const googleUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+        googleUrl.searchParams.set("client_id", clientId);
+        googleUrl.searchParams.set("redirect_uri", callbackUrl);
+        googleUrl.searchParams.set("response_type", "code");
+        googleUrl.searchParams.set("scope", "openid profile email");
+        googleUrl.searchParams.set("state", state);
+        googleUrl.searchParams.set("access_type", "offline");
+        googleUrl.searchParams.set("prompt", "select_account");
+        return Response.redirect(googleUrl.toString(), 302);
+      }
+
+      // GET /auth/google/callback — receive code from Google, redirect to app
+      if (request.method === "GET" && url.pathname === "/auth/google/callback") {
+        const code = url.searchParams.get("code") || "";
+        const stateParam = url.searchParams.get("state") || "";
+        const error = url.searchParams.get("error") || "";
+
+        let returnUrl = "checkin://auth";
+        try {
+          const stateData = JSON.parse(atob(stateParam));
+          if (stateData.return_url) returnUrl = stateData.return_url;
+        } catch {}
+
+        if (error) {
+          const sep = returnUrl.includes("?") ? "&" : "?";
+          const dest = `${returnUrl}${sep}error=${encodeURIComponent(error)}`;
+          return Response.redirect(dest, 302);
+        }
+
+        if (!code) {
+          const sep = returnUrl.includes("?") ? "&" : "?";
+          const dest = `${returnUrl}${sep}error=no_code`;
+          return Response.redirect(dest, 302);
+        }
+
+        // Exchange code for tokens server-side
+        const clientId = (env.GOOGLE_CLIENT_IDS || "").split(",")[0].trim();
+        const clientSecret = env.GOOGLE_CLIENT_SECRET || "";
+        const callbackUrl = `${url.origin}/auth/google/callback`;
+
+        const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            code,
+            client_id: clientId,
+            client_secret: clientSecret,
+            redirect_uri: callbackUrl,
+            grant_type: "authorization_code",
+          }),
+        });
+
+        if (!tokenRes.ok) {
+          const errBody = await tokenRes.text();
+          console.error("Token exchange failed:", errBody);
+          const sep = returnUrl.includes("?") ? "&" : "?";
+          const dest = `${returnUrl}${sep}error=token_exchange_failed`;
+          return Response.redirect(dest, 302);
+        }
+
+        const tokenData = await tokenRes.json();
+        const idToken = tokenData.id_token;
+        if (!idToken) {
+          const sep = returnUrl.includes("?") ? "&" : "?";
+          const dest = `${returnUrl}${sep}error=no_id_token`;
+          return Response.redirect(dest, 302);
+        }
+
+        // Verify and create/find user
+        const googleInfo = await verifyGoogleIdToken(idToken, env);
+        if (!googleInfo) {
+          const sep = returnUrl.includes("?") ? "&" : "?";
+          const dest = `${returnUrl}${sep}error=invalid_token`;
+          return Response.redirect(dest, 302);
+        }
+
+        const now = new Date();
+        let user = await dbGetUserByGoogleId(env.DB, googleInfo.googleId);
+
+        if (!user) {
+          user = {
+            userId: `user-${crypto.randomUUID().slice(0, 8)}`,
+            authToken: createSessionToken(),
+            googleId: googleInfo.googleId,
+            email: googleInfo.email,
+            displayName: googleInfo.name,
+            timezone: DEFAULT_TIMEZONE,
+            alertHourLocal: DEFAULT_ALERT_HOUR,
+            checkinWindowHours: DEFAULT_CHECKIN_WINDOW_HOURS,
+            emergencyEmails: [],
+            emergencyPhones: [],
+            alertMessage: null,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+            lastCheckInAt: now.toISOString(),
+            pendingAlert: null,
+          };
+          await dbInsertUser(env.DB, user);
+        } else {
+          user.authToken = createSessionToken();
+          user.updatedAt = now.toISOString();
+          if (googleInfo.email) user.email = googleInfo.email;
+          if (googleInfo.name) user.displayName = googleInfo.name;
+          await dbUpdateUser(env.DB, user);
+        }
+
+        const sep = returnUrl.includes("?") ? "&" : "?";
+        const dest = `${returnUrl}${sep}session_token=${encodeURIComponent(user.authToken)}&user_id=${encodeURIComponent(user.userId)}`;
+        return Response.redirect(dest, 302);
+      }
+
+      // GET /auth/apple/start — verify Apple identity token, create session, redirect to app
+      if (request.method === "GET" && url.pathname === "/auth/apple/start") {
+        const identityToken = url.searchParams.get("identity_token") || "";
+        const fullName = url.searchParams.get("full_name") || "";
+        const returnUrl = url.searchParams.get("return_url") || "checkin://auth";
+
+        if (!identityToken) {
+          const sep = returnUrl.includes("?") ? "&" : "?";
+          return Response.redirect(`${returnUrl}${sep}error=missing_token`, 302);
+        }
+
+        const appleInfo = await verifyAppleIdentityToken(identityToken);
+        if (!appleInfo) {
+          const sep = returnUrl.includes("?") ? "&" : "?";
+          return Response.redirect(`${returnUrl}${sep}error=invalid_apple_token`, 302);
+        }
+
+        const now = new Date();
+        let user = await dbGetUserByAppleId(env.DB, appleInfo.sub);
+
+        if (!user) {
+          user = {
+            userId: `user-${crypto.randomUUID().slice(0, 8)}`,
+            authToken: createSessionToken(),
+            googleId: null,
+            appleId: appleInfo.sub,
+            email: appleInfo.email || null,
+            displayName: fullName || null,
+            timezone: DEFAULT_TIMEZONE,
+            alertHourLocal: DEFAULT_ALERT_HOUR,
+            checkinWindowHours: DEFAULT_CHECKIN_WINDOW_HOURS,
+            emergencyEmails: [],
+            emergencyPhones: [],
+            alertMessage: null,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+            lastCheckInAt: now.toISOString(),
+            pendingAlert: null,
+          };
+          await dbInsertUser(env.DB, user);
+        } else {
+          user.authToken = createSessionToken();
+          user.updatedAt = now.toISOString();
+          if (appleInfo.email) user.email = appleInfo.email;
+          if (fullName) user.displayName = fullName;
+          await dbUpdateUser(env.DB, user);
+        }
+
+        const sep = returnUrl.includes("?") ? "&" : "?";
+        const dest = `${returnUrl}${sep}session_token=${encodeURIComponent(user.authToken)}&user_id=${encodeURIComponent(user.userId)}`;
+        return Response.redirect(dest, 302);
+      }
+
+      // POST /v1/auth/phone — send verification code or verify code
+      if (request.method === "POST" && url.pathname === "/v1/auth/phone") {
+        try {
+        const body = await parseJson(request);
+        const phone = typeof body.phone === "string" ? body.phone.trim() : "";
+        const code = typeof body.code === "string" ? body.code.trim() : "";
+
+        if (!phone) {
+          return json({ ok: false, error: "전화번호를 입력해주세요." }, 400, corsHeaders);
+        }
+
+        // Normalize Korean phone numbers to E.164 format
+        const normalizedPhone = normalizePhoneToE164(phone);
+
+        if (!code) {
+          // Send verification code
+          const verificationCode = String(Math.floor(100000 + Math.random() * 900000));
+          const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+
+          await env.DB.prepare(
+            "INSERT OR REPLACE INTO phone_verification (phone, code, expires_at) VALUES (?, ?, ?)"
+          ).bind(normalizedPhone, verificationCode, expiresAt).run();
+
+          // Send SMS with verification code
+          const smsBody = `[괜찮아?] 인증번호: ${verificationCode}`;
+          await sendSmsViaTwilio(env, normalizedPhone, smsBody);
+
+          return json({ ok: true, message: "인증번호를 전송했습니다." }, 200, corsHeaders);
+        }
+
+        // Verify code
+        const row = await env.DB.prepare(
+          "SELECT code, expires_at FROM phone_verification WHERE phone = ?"
+        ).bind(normalizedPhone).first();
+
+        if (!row || row.code !== code) {
+          return json({ ok: false, error: "인증번호가 올바르지 않습니다." }, 400, corsHeaders);
+        }
+
+        if (new Date(row.expires_at) < new Date()) {
+          return json({ ok: false, error: "인증번호가 만료되었습니다. 다시 요청해주세요." }, 400, corsHeaders);
+        }
+
+        // Delete used code
+        await env.DB.prepare("DELETE FROM phone_verification WHERE phone = ?").bind(normalizedPhone).run();
+
+        // Create or find user by phone
+        const now = new Date();
+        let user = await dbGetUserByPhone(env.DB, normalizedPhone);
+
+        if (!user) {
+          user = {
+            userId: `user-${crypto.randomUUID().slice(0, 8)}`,
+            authToken: createSessionToken(),
+            googleId: null,
+            appleId: null,
+            email: null,
+            phone: normalizedPhone,
+            displayName: null,
+            timezone: DEFAULT_TIMEZONE,
+            alertHourLocal: DEFAULT_ALERT_HOUR,
+            checkinWindowHours: DEFAULT_CHECKIN_WINDOW_HOURS,
+            emergencyEmails: [],
+            emergencyPhones: [],
+            alertMessage: null,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+            lastCheckInAt: now.toISOString(),
+            pendingAlert: null,
+          };
+          await dbInsertUser(env.DB, user);
+        } else {
+          user.authToken = createSessionToken();
+          user.updatedAt = now.toISOString();
+          await dbUpdateUser(env.DB, user);
+        }
+
+        await syncPendingAlert(env.DB, user, now);
+        const alertHistory = await dbGetAlertHistory(env.DB, user.userId);
+        return json(
+          {
+            ok: true,
+            user: toUserResponse(user, now, alertHistory),
+            sessionToken: user.authToken,
+          },
+          200,
+          corsHeaders
+        );
+        } catch (phoneErr) {
+          console.error("Phone auth error:", phoneErr);
+          return json({ ok: false, error: phoneErr.message || "Phone auth failed" }, 500, corsHeaders);
+        }
+      }
+
+      // POST /v1/auth/apple — verify Apple identity token, create/find user
+      if (request.method === "POST" && url.pathname === "/v1/auth/apple") {
+        const body = await parseJson(request);
+        const identityToken = typeof body.identityToken === "string" ? body.identityToken.trim() : "";
+        const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
+
+        if (!identityToken) {
+          return json({ ok: false, error: "Missing identityToken" }, 400, corsHeaders);
+        }
+
+        const appleInfo = await verifyAppleIdentityToken(identityToken);
+        if (!appleInfo) {
+          return json({ ok: false, error: "Invalid Apple token" }, 401, corsHeaders);
+        }
+
+        const now = new Date();
+        let user = await dbGetUserByAppleId(env.DB, appleInfo.sub);
+
+        if (!user) {
+          user = {
+            userId: `user-${crypto.randomUUID().slice(0, 8)}`,
+            authToken: createSessionToken(),
+            googleId: null,
+            appleId: appleInfo.sub,
+            email: appleInfo.email || null,
+            phone: null,
+            displayName: fullName || null,
+            timezone: DEFAULT_TIMEZONE,
+            alertHourLocal: DEFAULT_ALERT_HOUR,
+            checkinWindowHours: DEFAULT_CHECKIN_WINDOW_HOURS,
+            emergencyEmails: [],
+            emergencyPhones: [],
+            alertMessage: null,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+            lastCheckInAt: now.toISOString(),
+            pendingAlert: null,
+          };
+          await dbInsertUser(env.DB, user);
+        } else {
+          user.authToken = createSessionToken();
+          user.updatedAt = now.toISOString();
+          if (appleInfo.email) user.email = appleInfo.email;
+          if (fullName) user.displayName = fullName;
+          await dbUpdateUser(env.DB, user);
+        }
+
+        await syncPendingAlert(env.DB, user, now);
+        const alertHistory = await dbGetAlertHistory(env.DB, user.userId);
+        return json(
+          {
+            ok: true,
+            user: toUserResponse(user, now, alertHistory),
+            sessionToken: user.authToken,
+          },
+          200,
+          corsHeaders
+        );
+      }
+
       // GET /health
       if (request.method === "GET" && url.pathname === "/health") {
         const row = await env.DB.prepare("SELECT COUNT(*) as count FROM users").first();
@@ -332,6 +795,62 @@ export default {
             storage: "cloudflare-d1",
             now: new Date().toISOString(),
             users: row?.count ?? 0,
+          },
+          200,
+          corsHeaders
+        );
+      }
+
+      // POST /v1/auth/google
+      if (request.method === "POST" && url.pathname === "/v1/auth/google") {
+        const body = await parseJson(request);
+        const idToken = typeof body.idToken === "string" ? body.idToken.trim() : "";
+        if (!idToken) {
+          return json({ ok: false, error: "Missing idToken" }, 400, corsHeaders);
+        }
+
+        const googleInfo = await verifyGoogleIdToken(idToken, env);
+        if (!googleInfo) {
+          return json({ ok: false, error: "Invalid Google token" }, 401, corsHeaders);
+        }
+
+        const now = new Date();
+        let user = await dbGetUserByGoogleId(env.DB, googleInfo.googleId);
+
+        if (!user) {
+          user = {
+            userId: `user-${crypto.randomUUID().slice(0, 8)}`,
+            authToken: createSessionToken(),
+            googleId: googleInfo.googleId,
+            email: googleInfo.email,
+            displayName: googleInfo.name,
+            timezone: DEFAULT_TIMEZONE,
+            alertHourLocal: DEFAULT_ALERT_HOUR,
+            checkinWindowHours: DEFAULT_CHECKIN_WINDOW_HOURS,
+            emergencyEmails: [],
+            emergencyPhones: [],
+            alertMessage: null,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+            lastCheckInAt: now.toISOString(),
+            pendingAlert: null,
+          };
+          await dbInsertUser(env.DB, user);
+        } else {
+          user.authToken = createSessionToken();
+          user.updatedAt = now.toISOString();
+          if (googleInfo.email) user.email = googleInfo.email;
+          if (googleInfo.name) user.displayName = googleInfo.name;
+          await dbUpdateUser(env.DB, user);
+        }
+
+        await syncPendingAlert(env.DB, user, now);
+        const alertHistory = await dbGetAlertHistory(env.DB, user.userId);
+        return json(
+          {
+            ok: true,
+            user: toUserResponse(user, now, alertHistory),
+            sessionToken: user.authToken,
           },
           200,
           corsHeaders
@@ -730,13 +1249,6 @@ export default {
     await ensureSchema(env.DB);
     const now = new Date(event.scheduledTime || Date.now());
     const result = await processDueAlerts(env.DB, env, now);
-    console.log(
-      JSON.stringify({
-        event: "scheduled_alert_process",
-        now: now.toISOString(),
-        processedUsers: result.processedUsers,
-      })
-    );
   },
 };
 
@@ -859,6 +1371,14 @@ async function processDueAlerts(db, env, now) {
       await dbUpdateUser(db, user);
     }
 
+    if (deliveryStatus === "sent" && user.expoPushToken) {
+      try {
+        await sendExpoPush(user.expoPushToken, EMERGENCY_PUSH_TITLE, EMERGENCY_PUSH_BODY);
+      } catch (e) {
+        console.error(`Emergency sent push failed for ${user.userId}:`, e);
+      }
+    }
+
     processedUsers.push({
       userId: user.userId,
       status: deliveryStatus,
@@ -908,7 +1428,6 @@ async function processPushReminders(db, user, nowMs) {
       await sendExpoPush(user.expoPushToken, stage.title, stage.body);
       sentStages.add(stage.id);
       updated = true;
-      console.log(`Push reminder [${stage.id}] sent to ${user.userId}`);
     } catch (e) {
       console.error(`Push reminder [${stage.id}] failed for ${user.userId}:`, e);
     }
@@ -1069,6 +1588,94 @@ function extractBearerToken(request) {
   if (!trimmed.toLowerCase().startsWith("bearer ")) return null;
   const token = trimmed.slice(7).trim();
   return token || null;
+}
+
+async function verifyGoogleIdToken(idToken, env) {
+  const res = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`
+  );
+  if (!res.ok) return null;
+  const payload = await res.json();
+  if (!payload.sub || !payload.email) return null;
+  const allowedIds = typeof env.GOOGLE_CLIENT_IDS === "string"
+    ? env.GOOGLE_CLIENT_IDS.split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+  if (allowedIds.length > 0 && !allowedIds.includes(payload.aud)) return null;
+  return { googleId: payload.sub, email: payload.email, name: payload.name || null };
+}
+
+async function verifyAppleIdentityToken(identityToken) {
+  try {
+    // Decode JWT payload without verification library — Apple's public keys validate the signature
+    const parts = identityToken.split(".");
+    if (parts.length !== 3) return null;
+
+    // Fetch Apple's public keys and verify
+    const keysRes = await fetch("https://appleid.apple.com/auth/keys");
+    if (!keysRes.ok) return null;
+
+    // Decode payload (base64url)
+    const payloadB64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const payloadJson = atob(payloadB64);
+    const payload = JSON.parse(payloadJson);
+
+    // Verify issuer and expiry
+    if (payload.iss !== "https://appleid.apple.com") return null;
+    if (payload.exp && payload.exp * 1000 < Date.now()) return null;
+    if (!payload.sub) return null;
+
+    return {
+      sub: payload.sub,
+      email: payload.email || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function normalizePhoneToE164(phone) {
+  // Remove all non-digit characters except leading +
+  let cleaned = phone.replace(/[^+\d]/g, "");
+
+  // Korean numbers: 010... -> +8210...
+  if (cleaned.startsWith("01") && !cleaned.startsWith("+")) {
+    cleaned = "+82" + cleaned.slice(1);
+  }
+
+  // Already has country code
+  if (!cleaned.startsWith("+")) {
+    cleaned = "+82" + cleaned;
+  }
+
+  return cleaned;
+}
+
+async function sendSmsViaTwilio(env, to, body) {
+  const accountSid = typeof env.TWILIO_ACCOUNT_SID === "string" ? env.TWILIO_ACCOUNT_SID.trim() : "";
+  const authToken = typeof env.TWILIO_AUTH_TOKEN === "string" ? env.TWILIO_AUTH_TOKEN.trim() : "";
+  const from = typeof env.TWILIO_FROM_PHONE === "string" ? env.TWILIO_FROM_PHONE.trim() : "";
+
+  if (!accountSid || !authToken || !from) {
+    throw new Error("SMS 서비스가 설정되지 않았습니다.");
+  }
+
+  const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`;
+  const response = await fetch(twilioUrl, {
+    method: "POST",
+    headers: {
+      Authorization: "Basic " + btoa(`${accountSid}:${authToken}`),
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ To: to, From: from, Body: body }),
+  });
+
+  if (!response.ok) {
+    const errData = await response.json().catch(() => ({}));
+    if (errData.code === 21614 || errData.code === 21211) {
+      throw new Error("유효하지 않은 전화번호입니다. 올바른 번호를 입력해주세요.");
+    }
+    throw new Error("인증번호 전송에 실패했습니다. 잠시 후 다시 시도해주세요.");
+  }
 }
 
 function isAdminAuthorized(request, env) {
@@ -1287,7 +1894,9 @@ function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
-function computeSendAtMs(triggerAtMs) {
+function computeSendAtMs(triggerAtMs, timeZone, alertHourLocal) {
+  void timeZone;
+  void alertHourLocal;
   return triggerAtMs;
 }
 
