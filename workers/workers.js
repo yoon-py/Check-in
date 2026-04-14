@@ -57,59 +57,71 @@ h2{font-size:18px;margin-top:28px;margin-bottom:8px;color:#15803d}
 p,li{font-size:15px;color:#334155;margin-bottom:6px}
 ul{padding-left:20px;margin-bottom:12px}
 .date{color:#6b7280;font-size:13px;margin-bottom:24px}
+.muted{color:#64748b}
 </style>
 </head>
 <body>
 <h1>개인정보처리방침</h1>
 <p class="date">시행일: 2026년 4월 14일</p>
 
-<p>"괜찮아?" (이하 "앱")는 이용자의 개인정보를 소중히 다루며, 관련 법령에 따라 아래와 같이 개인정보를 처리합니다.</p>
+<p>"괜찮아?"(이하 "앱")는 이용자의 안부 확인과 비상 알림 기능 제공을 위해 필요한 최소한의 개인정보를 처리합니다. 본 방침은 앱에서 수집·이용·보관·파기하는 개인정보에 대해 설명합니다.</p>
 
-<h2>1. 수집하는 개인정보</h2>
+<h2>1. 개인정보처리자</h2>
+<p>서비스명: <b>괜찮아?</b></p>
+<p>운영자: <b>윤환 김</b></p>
+<p>문의: <b>yoonpub0@gmail.com</b></p>
+
+<h2>2. 수집·처리하는 개인정보 항목</h2>
 <ul>
-<li><b>소셜 로그인 시:</b> 이메일 주소, 이름 (Google, Apple 계정 연동 시 제공되는 정보)</li>
-<li><b>전화번호 로그인 시:</b> 전화번호</li>
-<li><b>서비스 이용 시:</b> 체크인 기록, 비상연락처 (이메일, 전화번호), 알림 메시지 내용</li>
+<li><b>로그인 및 계정 생성:</b> 이름, 이메일 주소, 전화번호, Apple/Google 계정 식별값, 앱 내 사용자 ID</li>
+<li><b>서비스 이용 정보:</b> 체크인 시각, 체크인 주기 설정, 시간대, 사용자 입력 알림 문구, 계정 생성/수정 시각</li>
+<li><b>긴급 연락처:</b> 이용자가 직접 등록한 이메일 주소 및 전화번호</li>
 <li><b>푸시 알림:</b> 기기 푸시 토큰</li>
 </ul>
+<p class="muted">앱은 비밀번호를 직접 수집하거나 저장하지 않습니다. Apple 로그인, Google 로그인, 전화번호 인증을 사용합니다.</p>
 
-<h2>2. 개인정보의 이용 목적</h2>
+<h2>3. 개인정보의 이용 목적</h2>
 <ul>
 <li>회원 가입 및 본인 인증</li>
-<li>체크인 확인 및 비상 알림 발송 (이메일, SMS)</li>
-<li>푸시 알림 발송 (체크인 리마인더)</li>
-<li>서비스 운영 및 개선</li>
+<li>체크인 상태 확인 및 이력 관리</li>
+<li>비상 연락처로 이메일 및 SMS 알림 발송</li>
+<li>체크인 리마인더 및 긴급 메시지 발송 결과 푸시 알림 제공</li>
+<li>서비스 운영, 장애 대응, 보안 유지</li>
 </ul>
 
-<h2>3. 개인정보의 제3자 제공</h2>
-<p>앱은 비상 알림 발송을 위해 아래 서비스를 이용합니다:</p>
+<h2>4. 개인정보 처리 위탁 및 외부 서비스 이용</h2>
+<p>앱은 서비스 제공을 위해 아래 외부 서비스를 이용합니다.</p>
 <ul>
-<li><b>Resend:</b> 이메일 발송 (비상연락처 알림)</li>
-<li><b>Twilio:</b> SMS 발송 (비상연락처 알림, 전화번호 인증)</li>
+<li><b>Cloudflare:</b> 앱 API 및 데이터 저장 인프라 제공</li>
+<li><b>Apple, Google:</b> 소셜 로그인 인증</li>
+<li><b>Twilio:</b> 전화번호 인증 및 비상 SMS 발송</li>
+<li><b>Resend:</b> 비상 이메일 발송</li>
 <li><b>Expo Push:</b> 푸시 알림 발송</li>
 </ul>
-<p>위 목적 외에 이용자의 개인정보를 제3자에게 제공하지 않습니다.</p>
+<p>이용자가 등록한 긴급 연락처 정보는 비상 상황 알림 발송을 위해 사용되며, 위 서비스 제공 범위를 넘는 별도 판매나 마케팅 목적으로 제공하지 않습니다.</p>
 
-<h2>4. 개인정보의 보유 및 파기</h2>
+<h2>5. 개인정보의 보유 및 파기</h2>
 <ul>
-<li>회원 탈퇴 시 모든 개인정보를 즉시 삭제합니다.</li>
-<li>전화번호 인증 코드는 발급 후 5분 경과 시 자동 삭제됩니다.</li>
+<li>회원 계정 및 서비스 이용 정보는 회원 탈퇴 시 지체 없이 삭제합니다.</li>
+<li>전화번호 인증 코드는 발급 후 5분이 지나면 자동 삭제합니다.</li>
+<li>법령에 따라 보관이 필요한 경우에는 해당 법령에서 정한 기간 동안만 보관할 수 있습니다.</li>
 </ul>
 
-<h2>5. 이용자의 권리</h2>
+<h2>6. 이용자의 권리</h2>
 <ul>
-<li>언제든지 앱 내 설정에서 개인정보를 수정할 수 있습니다.</li>
-<li>회원 탈퇴를 통해 모든 데이터 삭제를 요청할 수 있습니다.</li>
+<li>이용자는 앱 내 설정 또는 문의를 통해 개인정보 열람, 정정, 삭제를 요청할 수 있습니다.</li>
+<li>회원 탈퇴 시 계정 및 관련 데이터 삭제를 요청할 수 있습니다.</li>
+<li>긴급 연락처 정보는 이용자가 직접 등록·수정·삭제해야 하며, 입력 전 해당 정보 주체에게 적절히 고지할 책임이 있습니다.</li>
 </ul>
 
-<h2>6. 개인정보의 안전성 확보 조치</h2>
+<h2>7. 개인정보의 안전성 확보 조치</h2>
 <ul>
 <li>세션 토큰 기반 인증으로 무단 접근을 방지합니다.</li>
 <li>모든 통신은 HTTPS(TLS)로 암호화됩니다.</li>
-<li>비밀번호는 수집하지 않습니다 (소셜 로그인 및 전화번호 인증만 사용).</li>
+<li>최소한의 개인정보만 처리하도록 설계합니다.</li>
 </ul>
 
-<h2>7. 연락처</h2>
+<h2>8. 개인정보 관련 문의</h2>
 <p>개인정보 관련 문의: <b>yoonpub0@gmail.com</b></p>
 </body>
 </html>`;
@@ -440,10 +452,13 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // GET /privacy — public HTML page, no CORS needed
-    if (request.method === "GET" && url.pathname === "/privacy") {
-      return new Response(PRIVACY_POLICY_HTML, {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
+    // GET/HEAD /privacy — public HTML page, no CORS needed
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/privacy") {
+      return new Response(request.method === "HEAD" ? null : PRIVACY_POLICY_HTML, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+        },
       });
     }
 
@@ -1407,6 +1422,7 @@ async function sendExpoPush(token, title, body) {
 
 async function processPushReminders(db, user, nowMs) {
   if (!user.expoPushToken || !user.lastCheckInAt) return;
+  if (user.emergencyEmails.length === 0 && user.emergencyPhones.length === 0) return;
 
   const lastMs = Date.parse(user.lastCheckInAt);
   if (!Number.isFinite(lastMs)) return;
